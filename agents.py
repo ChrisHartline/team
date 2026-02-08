@@ -27,14 +27,108 @@ Agents:
 
 import asyncio
 import json
+import logging
 import os
+import sys
+import time
+import traceback
 from datetime import datetime
-from typing import Dict, Any, List, Literal, Optional, TypedDict, Annotated
+from typing import Dict, Any, List, Literal, Optional, TypedDict, Annotated, Callable
 from enum import Enum
 
 # Load environment variables from .env file
 from dotenv import load_dotenv
 load_dotenv()
+
+
+# =============================================================================
+# LOGGING SETUP
+# =============================================================================
+
+LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+os.makedirs(LOG_DIR, exist_ok=True)
+
+LOG_FILE = os.path.join(LOG_DIR, f"workflow_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log")
+
+# Create a formatter that includes timestamps, level, and agent context
+_log_formatter = logging.Formatter(
+    "[%(asctime)s] %(levelname)-8s [%(agent)s] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+
+# File handler — captures everything
+_file_handler = logging.FileHandler(LOG_FILE, encoding="utf-8")
+_file_handler.setLevel(logging.DEBUG)
+_file_handler.setFormatter(_log_formatter)
+
+# Console handler — INFO and above
+_console_handler = logging.StreamHandler(sys.stdout)
+_console_handler.setLevel(logging.INFO)
+_console_handler.setFormatter(_log_formatter)
+
+# Root workflow logger
+logger = logging.getLogger("workflow")
+logger.setLevel(logging.DEBUG)
+logger.addHandler(_file_handler)
+logger.addHandler(_console_handler)
+logger.propagate = False
+
+
+class AgentLogger:
+    """Logger wrapper that tags every message with the agent name."""
+
+    def __init__(self, agent_name: str):
+        self.agent_name = agent_name
+        self._extra = {"agent": agent_name}
+
+    def debug(self, msg: str, *args, **kwargs):
+        logger.debug(msg, *args, extra=self._extra, **kwargs)
+
+    def info(self, msg: str, *args, **kwargs):
+        logger.info(msg, *args, extra=self._extra, **kwargs)
+
+    def warning(self, msg: str, *args, **kwargs):
+        logger.warning(msg, *args, extra=self._extra, **kwargs)
+
+    def error(self, msg: str, *args, **kwargs):
+        logger.error(msg, *args, extra=self._extra, **kwargs)
+
+    def critical(self, msg: str, *args, **kwargs):
+        logger.critical(msg, *args, extra=self._extra, **kwargs)
+
+# Pre-built loggers for each agent
+_loggers: Dict[str, AgentLogger] = {}
+
+def get_agent_logger(agent_name: str) -> AgentLogger:
+    if agent_name not in _loggers:
+        _loggers[agent_name] = AgentLogger(agent_name)
+    return _loggers[agent_name]
+
+# System-level logger (for workflow orchestration)
+_system_log = get_agent_logger("SYSTEM")
+
+
+# =============================================================================
+# PROGRESS CALLBACK (for streaming updates to the frontend)
+# =============================================================================
+
+# Global callback — set by api.py before invoking run_agents
+_progress_callback: Optional[Callable] = None
+
+def set_progress_callback(cb: Optional[Callable]):
+    """Register a callback that receives (agent_name, event_type, detail) tuples."""
+    global _progress_callback
+    _progress_callback = cb
+
+def emit_progress(agent: str, event: str, detail: str = ""):
+    """Emit a progress event to both the log and the optional callback."""
+    log = get_agent_logger(agent)
+    log.info("%s: %s", event, detail)
+    if _progress_callback:
+        try:
+            _progress_callback(agent, event, detail)
+        except Exception:
+            pass  # never let callback errors kill the workflow
 
 
 def json_serializer(obj):
@@ -51,45 +145,46 @@ def json_serializer(obj):
 def send_sms(message: str, to_number: str = None) -> bool:
     """
     Send SMS notification via Twilio.
-    
+
     Args:
         message: The message to send (max 1600 chars)
         to_number: Override recipient (defaults to ALERT_PHONE_NUMBER)
-    
+
     Returns:
         True if sent successfully, False otherwise
     """
+    sms_log = get_agent_logger("SMS")
     account_sid = os.getenv("TWILIO_ACCOUNT_SID")
     auth_token = os.getenv("TWILIO_AUTH_TOKEN")
     from_number = os.getenv("TWILIO_FROM_NUMBER")
     alert_number = to_number or os.getenv("ALERT_PHONE_NUMBER")
-    
+
     if not all([account_sid, auth_token, from_number, alert_number]):
-        print("   [WARN] Twilio not configured, skipping SMS notification")
+        sms_log.debug("Twilio not configured, skipping SMS notification")
         return False
-    
+
     try:
         from twilio.rest import Client
         client = Client(account_sid, auth_token)
-        
+
         # Truncate message if too long
         if len(message) > 1600:
             message = message[:1597] + "..."
-        
+
         sms = client.messages.create(
             body=message,
             from_=from_number,
             to=alert_number,
         )
-        
-        print(f"   [SMS] SMS sent: {sms.sid}")
+
+        sms_log.info("SMS sent: %s", sms.sid)
         return True
-        
+
     except ImportError:
-        print("   [WARN] Twilio package not installed, run: pip install twilio")
+        sms_log.warning("Twilio package not installed, run: pip install twilio")
         return False
     except Exception as e:
-        print(f"   [WARN] SMS failed: {e}")
+        sms_log.warning("SMS failed: %s", e)
         return False
 
 
@@ -114,6 +209,15 @@ def notify_blocker(blocker: str, from_agent: str, project_name: str = "Project")
 def safe_json_dumps(obj, **kwargs):
     """JSON dumps with datetime handling."""
     return json.dumps(obj, default=json_serializer, **kwargs)
+
+
+def extract_json_from_response(content: str) -> str:
+    """Extract JSON from an LLM response, stripping markdown fences if present."""
+    if "```json" in content:
+        return content.split("```json")[1].split("```")[0]
+    elif "```" in content:
+        return content.split("```")[1].split("```")[0]
+    return content
 
 from langgraph.graph import StateGraph, END, START
 from langgraph.checkpoint.memory import MemorySaver
@@ -599,10 +703,12 @@ async def chloe_agent(state: WorkflowState) -> WorkflowState:
     Chloe: Requirements Analyst
     Gathers and structures requirements from raw input.
     """
-    print("\n[CHLOE] Analyzing requirements...", flush=True)
-    
+    log = get_agent_logger("CHLOE")
+    emit_progress("CHLOE", "STARTED", "Analyzing requirements")
+    t0 = time.time()
+
     state["current_agent"] = "chloe"
-    
+
     # Build prompt
     prompt = ChatPromptTemplate.from_messages([
         ("system", CHLOE_SYSTEM_PROMPT),
@@ -614,42 +720,44 @@ Previous iteration feedback (if any): {feedback}
 
 Output valid JSON matching the CustomerRequirements schema."""),
     ])
-    
+
     # Get feedback if this is a retry after PDR rejection
     feedback = ""
     if state.get("pdr_rejection_reason") and state.get("pdr_route_to") == "chloe":
         feedback = f"PDR was rejected. Reason: {state['pdr_rejection_reason']}"
-    
+        log.info("Re-running with PDR feedback: %s", feedback[:200])
+
+    log.debug("Raw input length: %d chars", len(state.get("raw_input", "")))
+    log.info("Sending prompt to LLM...")
+
     # Invoke LLM
     messages = prompt.format_messages(
         input=state["raw_input"],
         feedback=feedback,
     )
-    
+
     response = await llm.ainvoke(messages)
-    
+    log.info("LLM responded (%d chars) in %.1fs", len(response.content), time.time() - t0)
+    log.debug("Raw LLM response:\n%s", response.content[:2000])
+
     # Parse response
     try:
-        # Extract JSON from response
-        content = response.content
-        if "```json" in content:
-            content = content.split("```json")[1].split("```")[0]
-        elif "```" in content:
-            content = content.split("```")[1].split("```")[0]
-        
+        content = extract_json_from_response(response.content)
         requirements_dict = json.loads(content)
-        
+
         # Validate with Pydantic
         requirements = CustomerRequirements(**requirements_dict)
         state["requirements"] = requirements.model_dump()
-        
-        print(f"   [OK] Identified {len(requirements.requirements)} requirements")
-        print(f"   [OK] Created {len(requirements.user_stories)} user stories")
-        
+
+        emit_progress("CHLOE", "COMPLETED",
+                      f"Identified {len(requirements.requirements)} requirements, "
+                      f"{len(requirements.user_stories)} user stories")
+
     except Exception as e:
         state["error"] = f"Chloe failed to parse requirements: {str(e)}"
-        print(f"   [ERR] Error: {state['error']}")
-    
+        log.error("Error: %s\n%s", state["error"], traceback.format_exc())
+        emit_progress("CHLOE", "ERROR", state["error"])
+
     return state
 
 
@@ -659,62 +767,72 @@ async def kurt_agent(state: WorkflowState) -> WorkflowState:
     Researches technical approaches before architecture is designed.
     Uses Tavily for web search, arXiv for papers, and GitHub for implementations.
     """
-    print("\n[KURT] Researching technical approaches...", flush=True)
-    
+    log = get_agent_logger("KURT")
+    emit_progress("KURT", "STARTED", "Researching technical approaches")
+    t0 = time.time()
+
     state["current_agent"] = "kurt"
-    
+
     if not state.get("requirements"):
         state["error"] = "Kurt requires requirements from Chloe"
+        log.error(state["error"])
+        emit_progress("KURT", "ERROR", state["error"])
         return state
-    
+
     requirements = state["requirements"]
-    
+
     # Identify research topics from requirements
     research_topics = extract_research_topics(requirements)
-    print(f"   [LIST] Identified {len(research_topics)} research topics")
-    
+    log.info("Identified %d research topics", len(research_topics))
+
     # Research each topic
     all_sources = []
     all_findings = []
-    
-    for topic in research_topics[:5]:  # Limit to top 5 topics
-        print(f"   [SEARCH] Researching: {topic['query'][:50]}...", flush=True)
-        
+
+    for i, topic in enumerate(research_topics[:5]):  # Limit to top 5 topics
+        query_preview = topic['query'][:80]
+        log.info("Researching topic %d/%d: %s", i + 1, min(len(research_topics), 5), query_preview)
+        emit_progress("KURT", "RESEARCHING", f"Topic {i+1}: {query_preview}")
+
+        youtube_results = []
         try:
             # Search with Tavily (web, blogs, docs)
             web_results = await search_tavily(topic['query'], topic.get('context', ''))
+            log.debug("Tavily returned %d results", len(web_results))
             all_sources.extend(web_results)
-            
+
             # Search arXiv if topic is technical/algorithmic
             if topic.get('search_arxiv', False):
                 arxiv_results = await search_arxiv(topic['query'])
+                log.debug("arXiv returned %d results", len(arxiv_results))
                 all_sources.extend(arxiv_results)
-            
+
             # Search YouTube for tutorials/talks
-            if topic.get('search_youtube', True):  # Default to searching YouTube
+            if topic.get('search_youtube', True):
                 youtube_results = await search_youtube(topic['query'])
+                log.debug("YouTube returned %d results", len(youtube_results))
                 all_sources.extend(youtube_results)
-            
+
             # Deep scrape top web result with Firecrawl if available
             if web_results and os.getenv("FIRECRAWL_API_KEY"):
                 top_url = web_results[0].get("url", "")
-                if top_url and "github.com" not in top_url:  # Skip GitHub repos
+                if top_url and "github.com" not in top_url:
                     scraped = await scrape_with_firecrawl(top_url)
                     if scraped.get("content"):
-                        # Enhance the source with full content
                         web_results[0]["full_content"] = scraped.get("content", "")[:2000]
-            
+
             # Synthesize findings for this topic
-            synthesis = await synthesize_research(topic['query'], web_results + youtube_results if 'youtube_results' in dir() else web_results)
+            combined = web_results + youtube_results
+            synthesis = await synthesize_research(topic['query'], combined)
             all_findings.append({
                 "topic": topic['query'],
                 "synthesis": synthesis,
             })
-            
+
         except Exception as e:
-            print(f"      [WARN] Research failed for topic: {e}")
+            log.warning("Research failed for topic '%s': %s", query_preview, e)
             continue
-    
+
     # Generate research report
     try:
         report = await generate_research_report(
@@ -723,15 +841,15 @@ async def kurt_agent(state: WorkflowState) -> WorkflowState:
             sources=all_sources,
             findings=all_findings,
         )
-        
+
         state["research"] = report
-        
-        print(f"   [OK] Found {len(all_sources)} sources")
-        print(f"   [OK] Generated {len(all_findings)} findings")
-        print(f"   [OK] Research report complete")
-        
+
+        elapsed = time.time() - t0
+        emit_progress("KURT", "COMPLETED",
+                      f"Found {len(all_sources)} sources, {len(all_findings)} findings in {elapsed:.1f}s")
+
     except Exception as e:
-        print(f"   [WARN] Report generation failed: {e}")
+        log.warning("Report generation failed: %s", e)
         # Create minimal report
         state["research"] = {
             "title": f"Research for {requirements.get('project_name', 'Project')}",
@@ -742,7 +860,8 @@ async def kurt_agent(state: WorkflowState) -> WorkflowState:
             "recommendations": [],
             "researcher": "Kurt",
         }
-    
+        emit_progress("KURT", "COMPLETED", "Partial results (report generation failed)")
+
     return state
 
 
@@ -806,7 +925,7 @@ async def search_tavily(query: str, context: str = "") -> list:
     
     api_key = os.getenv("TAVILY_API_KEY")
     if not api_key:
-        print("      [WARN] TAVILY_API_KEY not set, skipping web search")
+        get_agent_logger("KURT").debug("TAVILY_API_KEY not set, skipping web search")
         return []
     
     try:
@@ -856,11 +975,11 @@ async def search_tavily(query: str, context: str = "") -> list:
                     })
                 return sources
             else:
-                print(f"      [WARN] Tavily API error: {response.status_code}")
+                get_agent_logger("KURT").warning("Tavily API error: %s", response.status_code)
                 return []
                 
     except Exception as e:
-        print(f"      [WARN] Tavily search failed: {e}")
+        get_agent_logger("KURT").warning("Tavily search failed: %s", e)
         return []
 
 
@@ -870,7 +989,7 @@ async def search_youtube(query: str, max_results: int = 5) -> list:
     
     api_key = os.getenv("YOUTUBE_API_KEY")
     if not api_key:
-        print("      [WARN] YOUTUBE_API_KEY not set, skipping video search")
+        get_agent_logger("KURT").debug("YOUTUBE_API_KEY not set, skipping video search")
         return []
     
     try:
@@ -907,11 +1026,11 @@ async def search_youtube(query: str, max_results: int = 5) -> list:
                     })
                 return sources
             else:
-                print(f"      [WARN] YouTube API error: {response.status_code}")
+                get_agent_logger("KURT").warning("YouTube API error: %s", response.status_code)
                 return []
                 
     except Exception as e:
-        print(f"      [WARN] YouTube search failed: {e}")
+        get_agent_logger("KURT").warning("YouTube search failed: %s", e)
         return []
 
 
@@ -951,7 +1070,7 @@ async def scrape_with_firecrawl(url: str) -> dict:
                 return {}
                 
     except Exception as e:
-        print(f"      [WARN] Firecrawl scrape failed: {e}")
+        get_agent_logger("KURT").warning("Firecrawl scrape failed: %s", e)
         return {}
 
 
@@ -998,7 +1117,7 @@ async def search_arxiv(query: str, max_results: int = 3) -> list:
                 return []
                 
     except Exception as e:
-        print(f"      [WARN] arXiv search failed: {e}")
+        get_agent_logger("KURT").warning("arXiv search failed: %s", e)
         return []
 
 
@@ -1101,14 +1220,18 @@ async def matt_agent(state: WorkflowState) -> WorkflowState:
     Matt: Architect
     Creates architecture from requirements.
     """
-    print("\n[MATT] Designing architecture...", flush=True)
-    
+    log = get_agent_logger("MATT")
+    emit_progress("MATT", "STARTED", "Designing architecture")
+    t0 = time.time()
+
     state["current_agent"] = "matt"
-    
+
     if not state.get("requirements"):
         state["error"] = "Matt requires requirements from Chloe"
+        log.error(state["error"])
+        emit_progress("MATT", "ERROR", state["error"])
         return state
-    
+
     # Build prompt
     prompt = ChatPromptTemplate.from_messages([
         ("system", MATT_SYSTEM_PROMPT),
@@ -1124,18 +1247,19 @@ Tim's governance feedback (if any): {governance_feedback}
 
 Output valid JSON matching the ArchitectureArtifacts schema."""),
     ])
-    
+
     # Get feedback
     feedback = ""
     if state.get("pdr_rejection_reason") and state.get("pdr_route_to") == "matt":
         feedback = f"PDR was rejected. Reason: {state['pdr_rejection_reason']}"
-    
+        log.info("Re-running with PDR feedback: %s", feedback[:200])
+
     governance_feedback = ""
     if state.get("pre_pdr_governance"):
         gov = state["pre_pdr_governance"]
         if gov.get("findings"):
             governance_feedback = f"Tim's findings: {safe_json_dumps(gov['findings'], indent=2)}"
-    
+
     # Get Kurt's research
     research_input = ""
     if state.get("research"):
@@ -1150,7 +1274,9 @@ Recommendations:
 Architecture Implications:
 {chr(10).join(['- ' + r for r in research.get('architecture_implications', [])])}
 """
-    
+
+    log.info("Sending prompt to LLM...")
+
     # Invoke LLM
     messages = prompt.format_messages(
         requirements=safe_json_dumps(state["requirements"], indent=2),
@@ -1158,31 +1284,30 @@ Architecture Implications:
         governance_feedback=governance_feedback,
         research_input=research_input,
     )
-    
+
     response = await llm.ainvoke(messages)
-    
+    log.info("LLM responded (%d chars) in %.1fs", len(response.content), time.time() - t0)
+    log.debug("Raw LLM response:\n%s", response.content[:2000])
+
     # Parse response
     try:
-        content = response.content
-        if "```json" in content:
-            content = content.split("```json")[1].split("```")[0]
-        elif "```" in content:
-            content = content.split("```")[1].split("```")[0]
-        
+        content = extract_json_from_response(response.content)
         architecture_dict = json.loads(content)
-        
+
         # Validate with Pydantic
         architecture = ArchitectureArtifacts(**architecture_dict)
         state["architecture"] = architecture.model_dump()
-        
-        print(f"   [OK] Defined {len(architecture.components)} components")
-        print(f"   [OK] Created {len(architecture.diagrams)} diagrams")
-        print(f"   [OK] Recorded {len(architecture.architecture_decisions)} ADRs")
-        
+
+        emit_progress("MATT", "COMPLETED",
+                      f"Defined {len(architecture.components)} components, "
+                      f"{len(architecture.diagrams)} diagrams, "
+                      f"{len(architecture.architecture_decisions)} ADRs")
+
     except Exception as e:
         state["error"] = f"Matt failed to create architecture: {str(e)}"
-        print(f"   [ERR] Error: {state['error']}")
-    
+        log.error("Error: %s\n%s", state["error"], traceback.format_exc())
+        emit_progress("MATT", "ERROR", state["error"])
+
     return state
 
 
@@ -1191,14 +1316,18 @@ async def tim_pre_pdr_agent(state: WorkflowState) -> WorkflowState:
     Tim: Cybersecurity Reviewer (Pre-PDR)
     Reviews requirements and architecture against governance policies.
     """
-    print("\n[TIM] Reviewing governance (Pre-PDR)...", flush=True)
-    
+    log = get_agent_logger("TIM-PRE")
+    emit_progress("TIM", "STARTED", "Reviewing governance (Pre-PDR)")
+    t0 = time.time()
+
     state["current_agent"] = "tim"
-    
+
     if not state.get("requirements") or not state.get("architecture"):
         state["error"] = "Tim requires both requirements and architecture"
+        log.error(state["error"])
+        emit_progress("TIM", "ERROR", state["error"])
         return state
-    
+
     # Build prompt
     prompt = ChatPromptTemplate.from_messages([
         ("system", TIM_SYSTEM_PROMPT),
@@ -1228,43 +1357,40 @@ Output valid JSON with these fields:
 - can_proceed: boolean
 - summary: string"""),
     ])
-    
+
+    log.info("Sending prompt to LLM...")
+
     # Invoke LLM
     messages = prompt.format_messages(
         requirements=safe_json_dumps(state["requirements"], indent=2),
         architecture=safe_json_dumps(state["architecture"], indent=2),
     )
-    
+
     response = await llm.ainvoke(messages)
-    
+    log.info("LLM responded (%d chars) in %.1fs", len(response.content), time.time() - t0)
+    log.debug("Raw LLM response:\n%s", response.content[:2000])
+
     # Parse response
     try:
-        content = response.content
-        if "```json" in content:
-            content = content.split("```json")[1].split("```")[0]
-        elif "```" in content:
-            content = content.split("```")[1].split("```")[0]
-        
+        content = extract_json_from_response(response.content)
         governance_dict = json.loads(content)
         governance_dict["review_phase"] = "pre_pdr"
         governance_dict["reviewer"] = "Tim"
-        
+
         # Validate with Pydantic
         governance = GovernanceReview(**governance_dict)
         state["pre_pdr_governance"] = governance.model_dump()
-        
-        print(f"   [OK] Found {governance.blocker_count} blockers")
-        print(f"   [OK] Found {governance.major_count} major issues")
-        print(f"   [OK] Can proceed: {governance.can_proceed}")
-        
+
+        log.info("Found %d blockers, %d major issues. Can proceed: %s",
+                 governance.blocker_count, governance.major_count, governance.can_proceed)
+
         # Check for escalations to Chloe
         escalations_to_chloe = [f for f in governance.findings if f.escalate_to_chloe]
         if escalations_to_chloe:
-            print(f"   [WARN] {len(escalations_to_chloe)} findings escalated to Chloe")
-            # Map GovernanceImpact to Priority
+            log.warning("%d findings escalated to Chloe", len(escalations_to_chloe))
             impact_to_priority = {
                 "blocker": "critical",
-                "major": "high", 
+                "major": "high",
                 "minor": "medium",
                 "informational": "low",
             }
@@ -1281,11 +1407,16 @@ Output valid JSON with these fields:
                     "recommended_action": finding.recommendation,
                     "resolved": False,
                 })
-        
+
+        emit_progress("TIM", "COMPLETED",
+                      f"Pre-PDR: {governance.blocker_count} blockers, "
+                      f"{governance.major_count} major, can_proceed={governance.can_proceed}")
+
     except Exception as e:
         state["error"] = f"Tim failed governance review: {str(e)}"
-        print(f"   [ERR] Error: {state['error']}")
-    
+        log.error("Error: %s\n%s", state["error"], traceback.format_exc())
+        emit_progress("TIM", "ERROR", state["error"])
+
     return state
 
 
@@ -1293,14 +1424,16 @@ async def assemble_pdr_package(state: WorkflowState) -> WorkflowState:
     """
     Assembles the PDR package from Pre-PDR artifacts.
     """
-    print("\n[PDR] Assembling PDR Package...", flush=True)
-    
+    log = get_agent_logger("PDR")
+    emit_progress("PDR", "STARTED", "Assembling PDR Package")
+
     if not all([state.get("requirements"), state.get("architecture"), state.get("pre_pdr_governance")]):
         state["error"] = "Cannot assemble PDR: missing artifacts"
+        log.error(state["error"])
+        emit_progress("PDR", "ERROR", state["error"])
         return state
-    
+
     try:
-        # Create PDR package
         pdr = PDRPackage(
             project_name=state["requirements"].get("project_name", "Unnamed Project"),
             pdr_version="1.0",
@@ -1317,20 +1450,20 @@ async def assemble_pdr_package(state: WorkflowState) -> WorkflowState:
             rationale=state["pre_pdr_governance"].get("summary", ""),
             status=ReviewStatus.PENDING,
         )
-        
+
         state["pdr_package"] = pdr.model_dump()
         state["current_phase"] = "pdr_review"
         state["needs_human_input"] = True
         state["human_input_request"] = "PDR Package ready for review. Please approve or reject."
-        
-        print(f"   [OK] PDR Package assembled")
-        print(f"   [OK] Recommendation: {pdr.recommendation}")
-        print(f"   [WAIT] Awaiting human approval...")
-        
+
+        emit_progress("PDR", "COMPLETED",
+                      f"Package assembled. Recommendation: {pdr.recommendation}")
+
     except Exception as e:
         state["error"] = f"Failed to assemble PDR: {str(e)}"
-        print(f"   [ERR] Error: {state['error']}")
-    
+        log.error("Error: %s\n%s", state["error"], traceback.format_exc())
+        emit_progress("PDR", "ERROR", state["error"])
+
     return state
 
 
@@ -1340,44 +1473,39 @@ async def pdr_gate(state: WorkflowState) -> WorkflowState:
     In production, this would pause and wait for human input.
     For demo, we auto-approve if no blockers.
     """
-    print("\n[PDR GATE] Human approval checkpoint...", flush=True)
-    
-    # Check if there are blockers
+    log = get_agent_logger("PDR-GATE")
+    emit_progress("PDR-GATE", "STARTED", "Human approval checkpoint")
+
     gov = state.get("pre_pdr_governance", {})
     has_blockers = gov.get("blocker_count", 0) > 0
-    
     project_name = state.get("requirements", {}).get("project_name", "Project")
-    
+
     if has_blockers:
-        # Auto-reject if blockers (in production, human would decide)
         state["pdr_approved"] = False
         state["pdr_rejection_reason"] = "Blockers found in governance review"
-        state["pdr_route_to"] = "chloe"  # Route back to Chloe for requirements fix
-        print(f"   [ERR] PDR REJECTED: Blockers found")
-        print(f"   -> Routing to: {state['pdr_route_to']}")
-        
-        # Notify on rejection
+        state["pdr_route_to"] = "chloe"
+        log.warning("PDR REJECTED — blockers found, routing to %s", state["pdr_route_to"])
+        emit_progress("PDR-GATE", "REJECTED", f"Routing to {state['pdr_route_to']}")
+
         notify_critical(
             title="PDR REJECTED",
-            details=f"Blockers found in governance review. Routing to Chloe for requirements fix.",
+            details="Blockers found in governance review. Routing to Chloe for requirements fix.",
             project_name=project_name,
         )
     else:
-        # Auto-approve if no blockers (in production, human would review)
         state["pdr_approved"] = True
         state["pdr_rejection_reason"] = None
         state["pdr_route_to"] = None
         state["current_phase"] = "post_pdr"
         state["needs_human_input"] = False
-        print(f"   [OK] PDR APPROVED")
-        print(f"   -> Proceeding to Post-PDR phase")
-        
-        # Notify on approval
+        log.info("PDR APPROVED — proceeding to Post-PDR phase")
+        emit_progress("PDR-GATE", "APPROVED", "Proceeding to development")
+
         notify_milestone(
             milestone="PDR APPROVED - Proceeding to development",
             project_name=project_name,
         )
-    
+
     return state
 
 
@@ -1390,14 +1518,18 @@ async def paul_agent(state: WorkflowState) -> WorkflowState:
     Paul: Developer
     Implements software based on architecture.
     """
-    print("\n[PAUL] Implementing software...", flush=True)
-    
+    log = get_agent_logger("PAUL")
+    emit_progress("PAUL", "STARTED", "Implementing software")
+    t0 = time.time()
+
     state["current_agent"] = "paul"
-    
+
     if not state.get("architecture"):
         state["error"] = "Paul requires architecture from Matt"
+        log.error(state["error"])
+        emit_progress("PAUL", "ERROR", state["error"])
         return state
-    
+
     # Build prompt
     prompt = ChatPromptTemplate.from_messages([
         ("system", PAUL_SYSTEM_PROMPT),
@@ -1413,34 +1545,35 @@ Create the necessary code files with proper structure, documentation, and tests.
 
 Output valid JSON with 'files', 'summary', and 'notes' keys."""),
     ])
-    
-    # Invoke LLM
+
+    log.info("Sending prompt to LLM...")
+
     messages = prompt.format_messages(
         architecture=safe_json_dumps(state["architecture"], indent=2),
         requirements=safe_json_dumps(state["requirements"], indent=2),
     )
-    
+
     response = await llm.ainvoke(messages)
-    
+    log.info("LLM responded (%d chars) in %.1fs", len(response.content), time.time() - t0)
+    log.debug("Raw LLM response:\n%s", response.content[:2000])
+
     # Parse response
     try:
-        content = response.content
-        if "```json" in content:
-            content = content.split("```json")[1].split("```")[0]
-        elif "```" in content:
-            content = content.split("```")[1].split("```")[0]
-        
+        content = extract_json_from_response(response.content)
         code_output = json.loads(content)
         state["code_artifacts"] = code_output.get("files", {})
-        
-        print(f"   [OK] Created {len(state['code_artifacts'])} files")
-        for path in list(state["code_artifacts"].keys())[:5]:
-            print(f"     - {path}")
-        
+
+        file_list = list(state["code_artifacts"].keys())
+        for path in file_list[:10]:
+            log.info("  Created: %s", path)
+
+        emit_progress("PAUL", "COMPLETED", f"Created {len(file_list)} files")
+
     except Exception as e:
         state["error"] = f"Paul failed to implement: {str(e)}"
-        print(f"   [ERR] Error: {state['error']}")
-    
+        log.error("Error: %s\n%s", state["error"], traceback.format_exc())
+        emit_progress("PAUL", "ERROR", state["error"])
+
     return state
 
 
@@ -1449,15 +1582,18 @@ async def roger_agent(state: WorkflowState) -> WorkflowState:
     Roger: Code Reviewer
     Reviews Paul's code.
     """
-    print("\n[ROGER] Reviewing code...", flush=True)
-    
+    log = get_agent_logger("ROGER")
+    emit_progress("ROGER", "STARTED", "Reviewing code")
+    t0 = time.time()
+
     state["current_agent"] = "roger"
-    
+
     if not state.get("code_artifacts"):
         state["error"] = "Roger requires code from Paul"
+        log.error(state["error"])
+        emit_progress("ROGER", "ERROR", state["error"])
         return state
-    
-    # Build prompt
+
     prompt = ChatPromptTemplate.from_messages([
         ("system", ROGER_SYSTEM_PROMPT),
         ("human", """Review the following code:
@@ -1472,37 +1608,36 @@ Check for bugs, security issues, code quality, and adherence to architecture.
 
 Output valid JSON matching the CodeReviewResult schema."""),
     ])
-    
-    # Invoke LLM
+
+    log.info("Sending prompt to LLM (%d files to review)...", len(state["code_artifacts"]))
+
     messages = prompt.format_messages(
         code=safe_json_dumps(state["code_artifacts"], indent=2),
         architecture=safe_json_dumps(state["architecture"], indent=2),
     )
-    
+
     response = await llm.ainvoke(messages)
-    
-    # Parse response
+    log.info("LLM responded (%d chars) in %.1fs", len(response.content), time.time() - t0)
+    log.debug("Raw LLM response:\n%s", response.content[:2000])
+
     try:
-        content = response.content
-        if "```json" in content:
-            content = content.split("```json")[1].split("```")[0]
-        elif "```" in content:
-            content = content.split("```")[1].split("```")[0]
-        
+        content = extract_json_from_response(response.content)
         review_dict = json.loads(content)
         review_dict["reviewer"] = "Roger"
-        
+
         review = CodeReviewResult(**review_dict)
         state["code_review"] = review.model_dump()
-        
-        print(f"   [OK] Reviewed {len(review.reviewed_files)} files")
-        print(f"   [OK] Found {review.critical_count} critical, {review.high_count} high issues")
-        print(f"   [OK] Approved: {review.approved}")
-        
+
+        emit_progress("ROGER", "COMPLETED",
+                      f"Reviewed {len(review.reviewed_files)} files — "
+                      f"{review.critical_count} critical, {review.high_count} high. "
+                      f"Approved: {review.approved}")
+
     except Exception as e:
         state["error"] = f"Roger failed code review: {str(e)}"
-        print(f"   [ERR] Error: {state['error']}")
-    
+        log.error("Error: %s\n%s", state["error"], traceback.format_exc())
+        emit_progress("ROGER", "ERROR", state["error"])
+
     return state
 
 
@@ -1511,15 +1646,18 @@ async def jon_agent(state: WorkflowState) -> WorkflowState:
     Jon: Test Engineer
     Tests Paul's code.
     """
-    print("\n[JON] Running tests...", flush=True)
-    
+    log = get_agent_logger("JON")
+    emit_progress("JON", "STARTED", "Running tests")
+    t0 = time.time()
+
     state["current_agent"] = "jon"
-    
+
     if not state.get("code_artifacts"):
         state["error"] = "Jon requires code from Paul"
+        log.error(state["error"])
+        emit_progress("JON", "ERROR", state["error"])
         return state
-    
-    # Build prompt
+
     prompt = ChatPromptTemplate.from_messages([
         ("system", JON_SYSTEM_PROMPT),
         ("human", """Test the following code against the requirements:
@@ -1534,37 +1672,36 @@ Run comprehensive tests covering all acceptance criteria.
 
 Output valid JSON matching the TestResults schema."""),
     ])
-    
-    # Invoke LLM
+
+    log.info("Sending prompt to LLM...")
+
     messages = prompt.format_messages(
         code=safe_json_dumps(state["code_artifacts"], indent=2),
         requirements=safe_json_dumps(state["requirements"], indent=2),
     )
-    
+
     response = await llm.ainvoke(messages)
-    
-    # Parse response
+    log.info("LLM responded (%d chars) in %.1fs", len(response.content), time.time() - t0)
+    log.debug("Raw LLM response:\n%s", response.content[:2000])
+
     try:
-        content = response.content
-        if "```json" in content:
-            content = content.split("```json")[1].split("```")[0]
-        elif "```" in content:
-            content = content.split("```")[1].split("```")[0]
-        
+        content = extract_json_from_response(response.content)
         test_dict = json.loads(content)
         test_dict["tester"] = "Jon"
-        
+
         results = TestResults(**test_dict)
         state["test_results"] = results.model_dump()
-        
-        print(f"   [OK] Ran {results.total} tests")
-        print(f"   [OK] Passed: {results.passed}, Failed: {results.failed}")
-        print(f"   [OK] Coverage: {results.coverage_percent}%")
-        
+
+        emit_progress("JON", "COMPLETED",
+                      f"Ran {results.total} tests — "
+                      f"Passed: {results.passed}, Failed: {results.failed}, "
+                      f"Coverage: {results.coverage_percent}%")
+
     except Exception as e:
         state["error"] = f"Jon failed testing: {str(e)}"
-        print(f"   [ERR] Error: {state['error']}")
-    
+        log.error("Error: %s\n%s", state["error"], traceback.format_exc())
+        emit_progress("JON", "ERROR", state["error"])
+
     return state
 
 
@@ -1573,15 +1710,18 @@ async def tim_post_pdr_agent(state: WorkflowState) -> WorkflowState:
     Tim: Cybersecurity Reviewer (Post-PDR)
     Reviews code for security issues.
     """
-    print("\n[TIM] Security review (Post-PDR)...", flush=True)
-    
+    log = get_agent_logger("TIM-POST")
+    emit_progress("TIM", "STARTED", "Security review (Post-PDR)")
+    t0 = time.time()
+
     state["current_agent"] = "tim"
-    
+
     if not state.get("code_artifacts"):
         state["error"] = "Tim requires code for security review"
+        log.error(state["error"])
+        emit_progress("TIM", "ERROR", state["error"])
         return state
-    
-    # Build prompt
+
     prompt = ChatPromptTemplate.from_messages([
         ("system", TIM_SYSTEM_PROMPT),
         ("human", """REVIEW PHASE: post_pdr
@@ -1610,38 +1750,36 @@ Output valid JSON with these fields:
 - can_proceed: boolean
 - summary: string"""),
     ])
-    
-    # Invoke LLM
+
+    log.info("Sending prompt to LLM (%d code files)...", len(state["code_artifacts"]))
+
     messages = prompt.format_messages(
         code=safe_json_dumps(state["code_artifacts"], indent=2),
         requirements=safe_json_dumps(state["requirements"], indent=2),
     )
-    
+
     response = await llm.ainvoke(messages)
-    
-    # Parse response
+    log.info("LLM responded (%d chars) in %.1fs", len(response.content), time.time() - t0)
+    log.debug("Raw LLM response:\n%s", response.content[:2000])
+
     try:
-        content = response.content
-        if "```json" in content:
-            content = content.split("```json")[1].split("```")[0]
-        elif "```" in content:
-            content = content.split("```")[1].split("```")[0]
-        
+        content = extract_json_from_response(response.content)
         governance_dict = json.loads(content)
         governance_dict["review_phase"] = "post_pdr"
         governance_dict["reviewer"] = "Tim"
-        
+
         governance = GovernanceReview(**governance_dict)
         state["post_pdr_governance"] = governance.model_dump()
-        
-        print(f"   [OK] Found {governance.blocker_count} blockers")
-        print(f"   [OK] Found {governance.major_count} major issues")
-        print(f"   [OK] Can proceed: {governance.can_proceed}")
-        
+
+        emit_progress("TIM", "COMPLETED",
+                      f"Post-PDR: {governance.blocker_count} blockers, "
+                      f"{governance.major_count} major, can_proceed={governance.can_proceed}")
+
     except Exception as e:
         state["error"] = f"Tim failed security review: {str(e)}"
-        print(f"   [ERR] Error: {state['error']}")
-    
+        log.error("Error: %s\n%s", state["error"], traceback.format_exc())
+        emit_progress("TIM", "ERROR", state["error"])
+
     return state
 
 
@@ -1651,40 +1789,43 @@ async def rick_agent(state: WorkflowState) -> WorkflowState:
     Creates customer-facing documentation using structured output.
     Generates documents one at a time for reliability.
     """
-    print("\n[RICK] Creating documentation...", flush=True)
-    
+    log = get_agent_logger("RICK")
+    emit_progress("RICK", "STARTED", "Creating documentation")
+    t0 = time.time()
+
     state["current_agent"] = "rick"
-    
+
     requirements = state.get("requirements", {})
     architecture = state.get("architecture", {})
     code_files = list(state.get("code_artifacts", {}).keys())
-    
+
     generated_files = {}
     documents = []
-    
+
     # 1. Generate README using structured output
-    print("   [DOC] Generating README...")
+    log.info("Generating README...")
+    emit_progress("RICK", "WORKING", "Generating README")
     try:
         readme_struct = await generate_readme_structured(requirements, architecture, code_files)
         readme_content = render_readme(readme_struct)
         generated_files["README.md"] = readme_content
         documents.append({
-            "id": "DOC-001", 
-            "title": "README", 
-            "type": "readme", 
+            "id": "DOC-001",
+            "title": "README",
+            "type": "readme",
             "file_path": "README.md",
             "content_summary": readme_struct.tagline
         })
-        print("      [OK] README.md")
+        log.info("  README.md generated")
     except Exception as e:
-        print(f"      [WARN] README failed: {e}, using fallback")
+        log.warning("README structured output failed: %s — using fallback", e)
         readme_content = render_fallback_readme(requirements, architecture, code_files)
         generated_files["README.md"] = readme_content
         documents.append({"id": "DOC-001", "title": "README", "type": "readme", "file_path": "README.md", "content_summary": "Project overview"})
-        print("      [OK] README.md (fallback)")
-    
+
     # 2. Generate API Documentation using structured output
-    print("   [DOC] Generating API documentation...")
+    log.info("Generating API documentation...")
+    emit_progress("RICK", "WORKING", "Generating API docs")
     try:
         api_struct = await generate_api_docs_structured(requirements, architecture)
         api_content = render_api_docs(api_struct)
@@ -1696,16 +1837,16 @@ async def rick_agent(state: WorkflowState) -> WorkflowState:
             "file_path": "docs/API.md",
             "content_summary": f"{len(api_struct.endpoints)} endpoints documented"
         })
-        print("      [OK] docs/API.md")
+        log.info("  docs/API.md generated")
     except Exception as e:
-        print(f"      [WARN] API docs failed: {e}, using fallback")
+        log.warning("API docs structured output failed: %s — using fallback", e)
         api_content = render_fallback_api_docs(requirements, architecture)
         generated_files["docs/API.md"] = api_content
         documents.append({"id": "DOC-002", "title": "API Documentation", "type": "api_docs", "file_path": "docs/API.md", "content_summary": "API endpoints"})
-        print("      [OK] docs/API.md (fallback)")
-    
+
     # 3. Generate User Guide using structured output
-    print("   [DOC] Generating user guide...")
+    log.info("Generating user guide...")
+    emit_progress("RICK", "WORKING", "Generating User Guide")
     try:
         guide_struct = await generate_user_guide_structured(requirements)
         guide_content = render_user_guide(guide_struct)
@@ -1717,12 +1858,13 @@ async def rick_agent(state: WorkflowState) -> WorkflowState:
             "file_path": "docs/USER_GUIDE.md",
             "content_summary": f"{len(guide_struct.sections)} sections"
         })
-        print("      [OK] docs/USER_GUIDE.md")
+        log.info("  docs/USER_GUIDE.md generated")
     except Exception as e:
-        print(f"      [WARN] User guide failed: {e}, skipping")
-    
+        log.warning("User guide failed: %s — skipping", e)
+
     # 4. Generate Deployment Runbook using structured output
-    print("   [DOC] Generating deployment runbook...")
+    log.info("Generating deployment runbook...")
+    emit_progress("RICK", "WORKING", "Generating Deployment Runbook")
     try:
         runbook_struct = await generate_runbook_structured(architecture, state.get("deployment", {}))
         runbook_content = render_runbook(runbook_struct)
@@ -1734,9 +1876,9 @@ async def rick_agent(state: WorkflowState) -> WorkflowState:
             "file_path": "docs/DEPLOYMENT.md",
             "content_summary": f"{len(runbook_struct.deployment_steps)} deployment steps"
         })
-        print("      [OK] docs/DEPLOYMENT.md")
+        log.info("  docs/DEPLOYMENT.md generated")
     except Exception as e:
-        print(f"      [WARN] Runbook failed: {e}, skipping")
+        log.warning("Runbook failed: %s — skipping", e)
     
     # Add generated files to code artifacts
     state["code_artifacts"].update(generated_files)
@@ -1752,8 +1894,8 @@ async def rick_agent(state: WorkflowState) -> WorkflowState:
         "notes": f"Generated {len(documents)} documents",
         "author": "Rick",
     }
-    
-    print(f"   [OK] Created {len(documents)} documents")
+
+    emit_progress("RICK", "COMPLETED", f"Created {len(documents)} documents in {time.time()-t0:.1f}s")
     return state
 
 
@@ -2159,11 +2301,12 @@ async def brad_agent(state: WorkflowState) -> WorkflowState:
     Brad: Infrastructure Engineer
     Deploys the application.
     """
-    print("\n[BRAD] Deploying application...", flush=True)
-    
+    log = get_agent_logger("BRAD")
+    emit_progress("BRAD", "STARTED", "Creating deployment configuration")
+    t0 = time.time()
+
     state["current_agent"] = "brad"
-    
-    # Build prompt
+
     prompt = ChatPromptTemplate.from_messages([
         ("system", BRAD_SYSTEM_PROMPT),
         ("human", """Create deployment configuration for this project:
@@ -2181,62 +2324,56 @@ Create Docker and/or GCP deployment configuration.
 
 Output valid JSON matching the DeploymentSpec schema with 'files' dict."""),
     ])
-    
-    # Invoke LLM
+
+    log.info("Sending prompt to LLM...")
+
     messages = prompt.format_messages(
         architecture=safe_json_dumps(state.get("architecture", {}), indent=2),
         code=safe_json_dumps(state.get("code_artifacts", {}), indent=2),
         test_results=safe_json_dumps(state.get("test_results", {}), indent=2),
     )
-    
+
     response = await llm.ainvoke(messages)
-    
-    # Parse response
+    log.info("LLM responded (%d chars) in %.1fs", len(response.content), time.time() - t0)
+    log.debug("Raw LLM response:\n%s", response.content[:2000])
+
     try:
-        content = response.content
-        if "```json" in content:
-            content = content.split("```json")[1].split("```")[0]
-        elif "```" in content:
-            content = content.split("```")[1].split("```")[0]
-        
+        content = extract_json_from_response(response.content)
         deploy_dict = json.loads(content)
         deploy_dict["deployer"] = "Brad"
         deploy_dict["deployed"] = True  # Simulated deployment
         deploy_dict["deployed_at"] = datetime.now().isoformat()
-        
-        # Add files to code artifacts
+
         if "files" in deploy_dict:
             state["code_artifacts"].update(deploy_dict["files"])
-        
+
         deployment = DeploymentSpec(**deploy_dict)
         state["deployment"] = deployment.model_dump()
         state["current_phase"] = "complete"
-        
-        print(f"   [OK] Deployment target: {deployment.deployment_target}")
-        print(f"   [OK] Environment: {deployment.environment}")
-        print(f"   [OK] Deployed: {deployment.deployed}")
+
+        detail = f"Target: {deployment.deployment_target}, Env: {deployment.environment}"
         if deployment.deployment_url:
-            print(f"   [OK] URL: {deployment.deployment_url}")
-        
-        # Notify deployment complete
+            detail += f", URL: {deployment.deployment_url}"
+        emit_progress("BRAD", "COMPLETED", detail)
+
         project_name = state.get("requirements", {}).get("project_name", "Project")
         notify_milestone(
             milestone=f"Deployment complete ({deployment.deployment_target})",
             project_name=project_name,
         )
-        
+
     except Exception as e:
         state["error"] = f"Brad failed deployment: {str(e)}"
-        print(f"   [ERR] Error: {state['error']}")
-        
-        # Notify deployment failure
+        log.error("Error: %s\n%s", state["error"], traceback.format_exc())
+        emit_progress("BRAD", "ERROR", state["error"])
+
         project_name = state.get("requirements", {}).get("project_name", "Project")
         notify_critical(
             title="Deployment FAILED",
             details=str(e),
             project_name=project_name,
         )
-    
+
     return state
 
 
@@ -2245,11 +2382,12 @@ async def warren_agent(state: WorkflowState) -> WorkflowState:
     Warren: PM / Traffic Cop
     Provides project status and handles escalations.
     """
-    print("\n[WARREN] Updating project status...", flush=True)
-    
+    log = get_agent_logger("WARREN")
+    emit_progress("WARREN", "STARTED", "Updating project status")
+
     # Determine agent statuses
     agent_statuses = []
-    
+
     agents = ["chloe", "kurt", "matt", "tim", "paul", "roger", "jon", "rick", "brad"]
     for agent in agents:
         status = "idle"
@@ -2257,14 +2395,14 @@ async def warren_agent(state: WorkflowState) -> WorkflowState:
             status = "working"
         elif state.get(f"{agent}_complete"):
             status = "complete"
-        
+
         agent_statuses.append({
             "agent_name": agent.capitalize(),
             "current_phase": state.get("current_phase", "unknown"),
             "status": status,
             "current_task": None,
         })
-    
+
     # Determine health
     health = "green"
     if state.get("error"):
@@ -2275,8 +2413,7 @@ async def warren_agent(state: WorkflowState) -> WorkflowState:
             health = "red"
         elif pending:
             health = "yellow"
-    
-    # Create status
+
     project_status = ProjectStatus(
         project_name=state.get("requirements", {}).get("project_name", "Unnamed Project"),
         current_phase=state.get("current_phase", "pre_pdr"),
@@ -2286,17 +2423,16 @@ async def warren_agent(state: WorkflowState) -> WorkflowState:
         health=health,
         summary=f"Project is in {state.get('current_phase', 'pre_pdr')} phase. Health: {health}",
     )
-    
+
     state["project_status"] = project_status.model_dump()
-    
-    print(f"   [OK] Phase: {project_status.current_phase}")
-    print(f"   [OK] Health: {project_status.health}")
-    print(f"   [OK] Pending escalations: {project_status.pending_escalations}")
-    
+
+    log.info("Phase: %s | Health: %s | Pending escalations: %d",
+             project_status.current_phase, project_status.health,
+             project_status.pending_escalations)
+
     # === NOTIFICATIONS ===
     project_name = state.get("requirements", {}).get("project_name", "Project")
-    
-    # Notify on critical/blocker escalations
+
     pending_escalations = [e for e in state.get("escalations", []) if not e.get("resolved")]
     for escalation in pending_escalations:
         severity = escalation.get("severity", "").lower()
@@ -2307,7 +2443,9 @@ async def warren_agent(state: WorkflowState) -> WorkflowState:
                 project_name=project_name,
             )
             escalation["notified"] = True
-    
+
+    emit_progress("WARREN", "COMPLETED",
+                  f"Phase: {project_status.current_phase}, Health: {project_status.health}")
     return state
 
 
@@ -2443,155 +2581,125 @@ def save_artifacts(state: WorkflowState, output_base: str = "output") -> str:
     output_dir = Path(output_base) / f"{project_name}_{timestamp}"
     output_dir.mkdir(parents=True, exist_ok=True)
     
-    print(f"\n[DIR] Saving artifacts to: {output_dir}")
+    save_log = get_agent_logger("SAVE")
+    save_log.info("Saving artifacts to: %s", output_dir)
     
     # 1. Save code artifacts
     code_artifacts = state.get("code_artifacts", {})
     if code_artifacts:
-        print(f"   [SAVE] Saving {len(code_artifacts)} code files...")
+        save_log.info("Saving %d code files...", len(code_artifacts))
         for file_path, content in code_artifacts.items():
-            # Create subdirectories if needed
             full_path = output_dir / file_path
             full_path.parent.mkdir(parents=True, exist_ok=True)
-            
-            # Write file
             try:
                 full_path.write_text(content, encoding="utf-8")
-                print(f"      [OK] {file_path}")
+                save_log.debug("  Saved %s", file_path)
             except Exception as e:
-                print(f"      [ERR] {file_path}: {e}")
-    
+                save_log.error("  Failed to save %s: %s", file_path, e)
+
     # 2. Save requirements document
     requirements = state.get("requirements")
     if requirements:
-        print("   [SAVE] Saving requirements...")
+        save_log.info("Saving requirements...")
         req_path = output_dir / "docs" / "requirements.json"
         req_path.parent.mkdir(parents=True, exist_ok=True)
         req_path.write_text(safe_json_dumps(requirements, indent=2), encoding="utf-8")
-        print(f"      [OK] docs/requirements.json")
-        
-        # Also save as markdown
         md_path = output_dir / "docs" / "REQUIREMENTS.md"
         md_content = generate_requirements_markdown(requirements)
         md_path.write_text(md_content, encoding="utf-8")
-        print(f"      [OK] docs/REQUIREMENTS.md")
-    
+
     # 3. Save architecture document
     architecture = state.get("architecture")
     if architecture:
-        print("   [SAVE] Saving architecture...")
+        save_log.info("Saving architecture...")
         arch_path = output_dir / "docs" / "architecture.json"
         arch_path.parent.mkdir(parents=True, exist_ok=True)
         arch_path.write_text(safe_json_dumps(architecture, indent=2), encoding="utf-8")
-        print(f"      [OK] docs/architecture.json")
-        
-        # Also save as markdown
         md_path = output_dir / "docs" / "ARCHITECTURE.md"
         md_content = generate_architecture_markdown(architecture)
         md_path.write_text(md_content, encoding="utf-8")
-        print(f"      [OK] docs/ARCHITECTURE.md")
-    
+
     # 3.5 Save research report
     research = state.get("research")
     if research:
-        print("   [SAVE] Saving research report...")
+        save_log.info("Saving research report...")
         research_path = output_dir / "docs" / "research_report.json"
         research_path.parent.mkdir(parents=True, exist_ok=True)
         research_path.write_text(safe_json_dumps(research, indent=2), encoding="utf-8")
-        print(f"      [OK] docs/research_report.json")
-        
-        # Also save as markdown
         md_path = output_dir / "docs" / "RESEARCH.md"
         md_content = generate_research_markdown(research)
         md_path.write_text(md_content, encoding="utf-8")
-        print(f"      [OK] docs/RESEARCH.md")
-    
+
     # 4. Save PDR package
     pdr_package = state.get("pdr_package")
     if pdr_package:
-        print("   [SAVE] Saving PDR package...")
+        save_log.info("Saving PDR package...")
         pdr_path = output_dir / "docs" / "pdr_package.json"
         pdr_path.parent.mkdir(parents=True, exist_ok=True)
         pdr_path.write_text(safe_json_dumps(pdr_package, indent=2), encoding="utf-8")
-        print(f"      [OK] docs/pdr_package.json")
-    
+
     # 4.5 Build and save traceability matrix (cross-walk)
     if requirements and architecture:
-        print("   [SAVE] Building traceability matrix...")
+        save_log.info("Building traceability matrix...")
         traceability_matrix = build_traceability_matrix(state)
-        
-        # Save as JSON
+
         trace_path = output_dir / "docs" / "traceability_matrix.json"
         trace_path.parent.mkdir(parents=True, exist_ok=True)
         trace_path.write_text(safe_json_dumps(traceability_matrix, indent=2), encoding="utf-8")
-        print(f"      [OK] docs/traceability_matrix.json")
-        
-        # Save as markdown
+
         trace_md_path = output_dir / "docs" / "TRACEABILITY.md"
         trace_md_content = generate_traceability_markdown(traceability_matrix)
         trace_md_path.write_text(trace_md_content, encoding="utf-8")
-        print(f"      [OK] docs/TRACEABILITY.md")
-        
-        # Print coverage summary
+
         coverage = traceability_matrix.get("coverage", {})
-        print(f"   [STATS] Coverage: Architecture={coverage.get('architecture_coverage', 0)}%, "
-              f"Implementation={coverage.get('implementation_coverage', 0)}%, "
-              f"Tests={coverage.get('test_coverage', 0)}%")
-        
-        # Store in state for reference
+        save_log.info("Coverage: Architecture=%s%%, Implementation=%s%%, Tests=%s%%",
+                      coverage.get('architecture_coverage', 0),
+                      coverage.get('implementation_coverage', 0),
+                      coverage.get('test_coverage', 0))
+
         state["traceability_matrix"] = traceability_matrix
-    
+
     # 5. Save test results
     test_results = state.get("test_results")
     if test_results:
-        print("   [SAVE] Saving test results...")
         test_path = output_dir / "docs" / "test_results.json"
         test_path.parent.mkdir(parents=True, exist_ok=True)
         test_path.write_text(safe_json_dumps(test_results, indent=2), encoding="utf-8")
-        print(f"      [OK] docs/test_results.json")
-    
+
     # 6. Save code review
     code_review = state.get("code_review")
     if code_review:
-        print("   [SAVE] Saving code review...")
         review_path = output_dir / "docs" / "code_review.json"
         review_path.parent.mkdir(parents=True, exist_ok=True)
         review_path.write_text(safe_json_dumps(code_review, indent=2), encoding="utf-8")
-        print(f"      [OK] docs/code_review.json")
-    
+
     # 7. Save governance reviews
     for phase in ["pre_pdr_governance", "post_pdr_governance"]:
         gov_review = state.get(phase)
         if gov_review:
             gov_path = output_dir / "docs" / f"{phase}.json"
             gov_path.write_text(safe_json_dumps(gov_review, indent=2), encoding="utf-8")
-            print(f"      [OK] docs/{phase}.json")
-    
+
     # 8. Save deployment spec
     deployment = state.get("deployment")
     if deployment:
-        print("   [SAVE] Saving deployment spec...")
         deploy_path = output_dir / "docs" / "deployment.json"
         deploy_path.parent.mkdir(parents=True, exist_ok=True)
         deploy_path.write_text(safe_json_dumps(deployment, indent=2), encoding="utf-8")
-        print(f"      [OK] docs/deployment.json")
-    
+
     # 9. Save project status
     project_status = state.get("project_status")
     if project_status:
-        print("   [SAVE] Saving project status...")
         status_path = output_dir / "docs" / "project_status.json"
         status_path.parent.mkdir(parents=True, exist_ok=True)
         status_path.write_text(safe_json_dumps(project_status, indent=2), encoding="utf-8")
-        print(f"      [OK] docs/project_status.json")
-    
+
     # 10. Generate summary README
-    print("   [SAVE] Generating project README...")
     readme_path = output_dir / "README.md"
     readme_content = generate_project_readme(state)
     readme_path.write_text(readme_content, encoding="utf-8")
-    print(f"      [OK] README.md")
-    
+
+    save_log.info("All artifacts saved to %s", output_dir)
     return str(output_dir)
 
 
@@ -3157,58 +3265,83 @@ def generate_project_readme(state: WorkflowState) -> str:
 # MAIN EXECUTION
 # =============================================================================
 
-async def run_agents(initial_input: str, use_checkpointer: bool = True) -> WorkflowState:
+async def run_agents(initial_input, use_checkpointer: bool = True) -> WorkflowState:
     """
     Main entry point to run the agent workflow.
-    
+
     Args:
-        initial_input: Raw requirements/input from customer
+        initial_input: Either a raw string (CLI usage) or a dict with
+                       pre-populated state keys (API usage).
         use_checkpointer: Whether to use memory checkpointing
-    
+
     Returns:
         Final workflow state with all artifacts
     """
-    print("=" * 60)
-    print("MULTI-AGENT DEVELOPMENT TEAM")
-    print("=" * 60)
-    
+    log = get_agent_logger("SYSTEM")
+    log.info("=" * 60)
+    log.info("MULTI-AGENT DEVELOPMENT TEAM — WORKFLOW START")
+    log.info("Log file: %s", LOG_FILE)
+    log.info("=" * 60)
+
+    emit_progress("SYSTEM", "WORKFLOW_START", "Building workflow graph")
+
     # Build workflow
     workflow = build_workflow()
-    
+
     # Compile with optional checkpointer
     if use_checkpointer:
         memory = MemorySaver()
         app = workflow.compile(checkpointer=memory)
     else:
         app = workflow.compile()
-    
-    # Create initial state
-    initial_state = create_initial_state(initial_input)
-    
+
+    # Handle both str and dict inputs (fixes API vs CLI mismatch)
+    if isinstance(initial_input, dict):
+        # API path — caller already built partial state
+        log.info("Received dict input (API mode)")
+        initial_state = create_initial_state(initial_input.get("raw_input", ""))
+        # Merge any extra keys the caller provided
+        for k, v in initial_input.items():
+            if k in initial_state and v is not None:
+                initial_state[k] = v
+    else:
+        # CLI path — plain string
+        log.info("Received string input (%d chars)", len(initial_input))
+        initial_state = create_initial_state(initial_input)
+
     # Run workflow
-    config = {"configurable": {"thread_id": "main"}}
-    
+    config = {"configurable": {"thread_id": f"run_{datetime.now().strftime('%H%M%S')}"}}
+
+    t0 = time.time()
     try:
         final_state = await app.ainvoke(initial_state, config)
-        
-        print("\n" + "=" * 60)
-        print("WORKFLOW COMPLETE")
-        print("=" * 60)
-        print(f"Final Phase: {final_state.get('current_phase')}")
-        print(f"PDR Approved: {final_state.get('pdr_approved')}")
-        print(f"Files Created: {len(final_state.get('code_artifacts', {}))}")
-        
+
+        elapsed = time.time() - t0
+        log.info("=" * 60)
+        log.info("WORKFLOW COMPLETE in %.1fs", elapsed)
+        log.info("=" * 60)
+        log.info("Final Phase: %s", final_state.get("current_phase"))
+        log.info("PDR Approved: %s", final_state.get("pdr_approved"))
+        log.info("Files Created: %d", len(final_state.get("code_artifacts", {})))
+
         if final_state.get("error"):
-            print(f"Error: {final_state['error']}")
-        
+            log.warning("Workflow completed with error: %s", final_state["error"])
+
+        emit_progress("SYSTEM", "WORKFLOW_COMPLETE",
+                      f"Finished in {elapsed:.1f}s — "
+                      f"{len(final_state.get('code_artifacts', {}))} files created")
+
         # Save artifacts to disk
         output_dir = save_artifacts(final_state)
-        print(f"Artifacts saved to: {output_dir}")
-        
+        log.info("Artifacts saved to: %s", output_dir)
+
         return final_state
-        
+
     except Exception as e:
-        print(f"\n[ERROR] Workflow failed: {str(e)}", flush=True)
+        elapsed = time.time() - t0
+        log.critical("Workflow failed after %.1fs: %s\n%s",
+                     elapsed, e, traceback.format_exc())
+        emit_progress("SYSTEM", "WORKFLOW_ERROR", str(e))
         raise
 
 

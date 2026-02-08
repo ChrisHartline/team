@@ -5,7 +5,9 @@ Provides chat interface to Chloe and workflow status updates.
 
 import asyncio
 import json
+import logging
 import os
+import traceback
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 from contextlib import asynccontextmanager
@@ -18,11 +20,16 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# Import our agents (we'll use a simplified version for the API)
+# Import our agents
 from agents import (
     run_agents,
+    set_progress_callback,
+    extract_json_from_response,
     WorkflowState,
+    LOG_FILE,
 )
+
+log = logging.getLogger("workflow.api")
 
 
 # =============================================================================
@@ -80,9 +87,10 @@ sessions: Dict[str, Dict[str, Any]] = {}
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup and shutdown events."""
-    print("[API] Starting Multi-Agent API...")
+    log.info("Starting Multi-Agent API...")
+    log.info("Workflow log file: %s", LOG_FILE)
     yield
-    print("[API] Shutting down Multi-Agent API...")
+    log.info("Shutting down Multi-Agent API...")
 
 
 app = FastAPI(
@@ -109,7 +117,7 @@ app.add_middleware(
 @app.get("/")
 async def root():
     """Health check."""
-    return {"status": "ok", "message": "Multi-Agent Development Team API"}
+    return {"status": "ok", "message": "Multi-Agent Development Team API", "log_file": LOG_FILE}
 
 
 @app.post("/api/sessions")
@@ -142,31 +150,31 @@ async def chat_with_chloe(session_id: str, request: ProjectRequest):
     """
     if session_id not in sessions:
         raise HTTPException(status_code=404, detail="Session not found")
-    
+
     session = sessions[session_id]
-    
+
     # Add user message
     session["messages"].append({
         "role": "user",
         "content": request.description,
         "timestamp": datetime.now().isoformat(),
     })
-    
+
     # Build context from conversation
     conversation = "\n".join([
-        f"{m['role'].upper()}: {m['content']}" 
+        f"{m['role'].upper()}: {m['content']}"
         for m in session["messages"]
     ])
-    
+
     # Use LLM to have Chloe respond
     from langchain_anthropic import ChatAnthropic
     from langchain_core.prompts import ChatPromptTemplate
-    
+
     llm = ChatAnthropic(
         model="claude-sonnet-4-20250514",
         api_key=os.getenv("CLAUDE_API_KEY") or os.getenv("ANTHROPIC_API_KEY"),
     )
-    
+
     prompt = ChatPromptTemplate.from_messages([
         ("system", """You are Chloe, a friendly Requirements Analyst AI.
 
@@ -200,44 +208,40 @@ When requirements are complete, set requirements_complete to true and include ex
 
 Respond as Chloe. If you have enough information to proceed, set requirements_complete to true."""),
     ])
-    
+
     try:
         messages = prompt.format_messages()
         response = await llm.ainvoke(messages)
-        
+
         # Parse response
-        content = response.content
-        if "```json" in content:
-            content = content.split("```json")[1].split("```")[0]
-        elif "```" in content:
-            content = content.split("```")[1].split("```")[0]
-        
+        content = extract_json_from_response(response.content)
         result = json.loads(content)
-        
+
         # Add Chloe's response to session
         session["messages"].append({
             "role": "assistant",
             "content": result["message"],
             "timestamp": datetime.now().isoformat(),
         })
-        
+
         # Store requirements if complete
         if result.get("requirements_complete") and result.get("extracted_requirements"):
             session["requirements"] = result["extracted_requirements"]
             session["phase"] = "ready"
-        
+
         return ChatResponse(
             message=result["message"],
             requirements_complete=result.get("requirements_complete", False),
             clarifying_questions=result.get("clarifying_questions", []),
             extracted_requirements=result.get("extracted_requirements"),
         )
-        
+
     except Exception as e:
+        log.error("Chloe chat failed: %s\n%s", e, traceback.format_exc())
         # Fallback response
-        fallback_message = f"I'd love to help you with your project! Could you tell me more about what you're trying to build? What problem are you solving?"
+        fallback_message = "I'd love to help you with your project! Could you tell me more about what you're trying to build? What problem are you solving?"
         session["messages"].append({
-            "role": "assistant", 
+            "role": "assistant",
             "content": fallback_message,
             "timestamp": datetime.now().isoformat(),
         })
@@ -257,60 +261,96 @@ Respond as Chloe. If you have enough information to proceed, set requirements_co
 async def run_workflow(session_id: str):
     """
     Run the full development workflow after requirements are gathered.
-    Returns a streaming response with agent updates.
+    Returns a streaming response with real-time agent progress events.
     """
-    import sys
-    
     if session_id not in sessions:
         raise HTTPException(status_code=404, detail="Session not found")
-    
+
     session = sessions[session_id]
-    
+
     if not session.get("requirements"):
         raise HTTPException(status_code=400, detail="Requirements not yet gathered. Continue chatting with Chloe.")
-    
+
     async def generate():
-        """Stream workflow updates."""
+        """Stream workflow updates as SSE events."""
         session["phase"] = "running"
-        
-        # Log to console
-        print(f"[WORKFLOW] Starting workflow for session {session_id}", flush=True)
-        print(f"[WORKFLOW] Requirements: {session['requirements'].get('project_name', 'Unknown')}", flush=True)
-        
-        # Create initial state - use raw_input as expected by agents.py
+
+        log.info("Starting workflow for session %s", session_id)
+        log.info("Requirements: %s", session['requirements'].get('project_name', 'Unknown'))
+
+        # Queue for progress events from agents
+        progress_queue: asyncio.Queue = asyncio.Queue()
+
+        def on_progress(agent: str, event: str, detail: str):
+            """Callback invoked by each agent — puts events into the queue."""
+            try:
+                progress_queue.put_nowait({
+                    "type": "agent_progress",
+                    "agent": agent,
+                    "event": event,
+                    "detail": detail,
+                    "timestamp": datetime.now().isoformat(),
+                })
+            except Exception:
+                pass
+
+        # Register the callback so agents stream progress to us
+        set_progress_callback(on_progress)
+
+        # Create initial state
         initial_state = {
             "raw_input": json.dumps(session["requirements"]),
             "current_phase": "pre_pdr",
             "current_agent": None,
         }
-        
-        try:
-            # Send start event
-            yield f"data: {json.dumps({'type': 'start', 'message': 'Starting workflow...'})}\n\n"
-            print(f"[WORKFLOW] Calling run_agents...", flush=True)
-            
-            # Run the workflow
-            final_state = await run_agents(initial_state)
-            
-            print(f"[WORKFLOW] run_agents completed!", flush=True)
-            print(f"[WORKFLOW] Final phase: {final_state.get('current_phase', 'unknown')}", flush=True)
-            
-            session["state"] = final_state
-            session["phase"] = "complete"
-            
-            # Send complete event
-            yield f"data: {json.dumps({'type': 'complete', 'message': 'Workflow complete!'})}\n\n"
-            print(f"[WORKFLOW] Session {session_id} complete", flush=True)
-            
-        except Exception as e:
-            import traceback
+
+        # Send start event
+        yield f"data: {json.dumps({'type': 'start', 'message': 'Starting workflow...'})}\n\n"
+
+        # Run the workflow in a background task so we can drain the queue concurrently
+        workflow_task = asyncio.create_task(_run_workflow_task(initial_state, session))
+
+        # Drain progress events while the workflow is running
+        while not workflow_task.done():
+            try:
+                event = await asyncio.wait_for(progress_queue.get(), timeout=1.0)
+                yield f"data: {json.dumps(event)}\n\n"
+            except asyncio.TimeoutError:
+                # Send keepalive so the connection doesn't drop
+                yield f"data: {json.dumps({'type': 'heartbeat'})}\n\n"
+
+        # Drain any remaining events
+        while not progress_queue.empty():
+            event = progress_queue.get_nowait()
+            yield f"data: {json.dumps(event)}\n\n"
+
+        # Unregister callback
+        set_progress_callback(None)
+
+        # Check result
+        exc = workflow_task.exception() if workflow_task.done() else None
+        if exc:
             session["phase"] = "error"
-            error_msg = str(e)
-            print(f"[WORKFLOW ERROR] {error_msg}", flush=True)
-            print(f"[WORKFLOW ERROR] Traceback:\n{traceback.format_exc()}", flush=True)
+            error_msg = str(exc)
+            log.error("Workflow failed: %s", error_msg)
             yield f"data: {json.dumps({'type': 'error', 'message': error_msg})}\n\n"
-    
+        else:
+            yield f"data: {json.dumps({'type': 'complete', 'message': 'Workflow complete!'})}\n\n"
+            log.info("Session %s workflow complete", session_id)
+
     return StreamingResponse(generate(), media_type="text/event-stream")
+
+
+async def _run_workflow_task(initial_state: dict, session: dict):
+    """Run the agent workflow; updates session on completion."""
+    try:
+        final_state = await run_agents(initial_state)
+        session["state"] = final_state
+        session["phase"] = "complete"
+    except Exception as e:
+        session["phase"] = "error"
+        log.error("Workflow task failed: %s\n%s", e, traceback.format_exc())
+        raise
 
 
 @app.get("/api/sessions/{session_id}/artifacts")
@@ -318,14 +358,14 @@ async def get_artifacts(session_id: str):
     """Get generated artifacts from completed workflow."""
     if session_id not in sessions:
         raise HTTPException(status_code=404, detail="Session not found")
-    
+
     session = sessions[session_id]
-    
+
     if session["phase"] != "complete":
         raise HTTPException(status_code=400, detail="Workflow not yet complete")
-    
+
     state = session.get("state", {})
-    
+
     return {
         "code_artifacts": state.get("code_artifacts", {}),
         "documentation": state.get("documentation", {}),

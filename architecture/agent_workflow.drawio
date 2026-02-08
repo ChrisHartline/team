@@ -1,0 +1,270 @@
+<mxfile host="app.diagrams.net" modified="2026-01-30T12:00:00.000Z" agent="Multi-Agent Team" version="21.0.0" type="device">
+  <diagram name="Agent Workflow" id="agent-workflow-diagram">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1100" pageHeight="850" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        
+        <!-- Title -->
+        <mxCell id="title" value="Multi-Agent Development Team Workflow" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=20;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="350" y="20" width="400" height="30" as="geometry" />
+        </mxCell>
+        
+        <!-- Warren - Supervisor (Top) -->
+        <mxCell id="warren-container" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;dashed=1;dashPattern=5 5;" vertex="1" parent="1">
+          <mxGeometry x="400" y="60" width="300" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="warren" value="WARREN&#xa;(PM - Traffic Cop)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="475" y="70" width="150" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="warren-note" value="Observes all agents&#xa;Routes escalations&#xa;Status updates" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="710" y="65" width="120" height="50" as="geometry" />
+        </mxCell>
+        
+        <!-- PRE-PDR Phase Container -->
+        <mxCell id="pre-pdr-container" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="80" y="140" width="560" height="180" as="geometry" />
+        </mxCell>
+        <mxCell id="pre-pdr-label" value="PRE-PDR PHASE" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontStyle=1;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="280" y="145" width="160" height="20" as="geometry" />
+        </mxCell>
+        
+        <!-- Chloe -->
+        <mxCell id="chloe" value="CHLOE&#xa;Requirements Analyst" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="100" y="200" width="140" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="chloe-output" value="CustomerRequirements" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=9;fontStyle=2;" vertex="1" parent="1">
+          <mxGeometry x="100" y="260" width="140" height="20" as="geometry" />
+        </mxCell>
+        
+        <!-- Matt -->
+        <mxCell id="matt" value="MATT&#xa;Architect" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="290" y="200" width="140" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="matt-output" value="ArchitectureArtifacts&#xa;draw.io diagrams" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=9;fontStyle=2;" vertex="1" parent="1">
+          <mxGeometry x="290" y="260" width="140" height="30" as="geometry" />
+        </mxCell>
+        
+        <!-- Tim (Pre-PDR) -->
+        <mxCell id="tim-pre" value="TIM&#xa;Security Review" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="480" y="200" width="140" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="tim-pre-output" value="GovernanceReview&#xa;(pre_pdr)" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=9;fontStyle=2;" vertex="1" parent="1">
+          <mxGeometry x="480" y="260" width="140" height="30" as="geometry" />
+        </mxCell>
+        
+        <!-- Arrows in Pre-PDR -->
+        <mxCell id="arrow-chloe-matt" value="" style="endArrow=classic;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;strokeWidth=2;" edge="1" parent="1" source="chloe" target="matt">
+          <mxGeometry width="50" height="50" relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="arrow-matt-tim" value="" style="endArrow=classic;startArrow=classic;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;strokeWidth=2;" edge="1" parent="1" source="matt" target="tim-pre">
+          <mxGeometry width="50" height="50" relative="1" as="geometry" />
+        </mxCell>
+        
+        <!-- Tim to Chloe feedback -->
+        <mxCell id="tim-chloe-feedback" value="" style="endArrow=classic;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;strokeWidth=1;strokeColor=#b85450;dashed=1;curved=1;" edge="1" parent="1" source="tim-pre" target="chloe">
+          <mxGeometry width="50" height="50" relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="550" y="170" />
+              <mxPoint x="170" y="170" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="feedback-label" value="Governance conflicts" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=9;fontColor=#b85450;" vertex="1" parent="1">
+          <mxGeometry x="310" y="155" width="100" height="15" as="geometry" />
+        </mxCell>
+        
+        <!-- PDR Package -->
+        <mxCell id="pdr-package" value="PDR Package" style="shape=document;whiteSpace=wrap;html=1;boundedLbl=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="700" y="200" width="100" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="arrow-to-pdr" value="" style="endArrow=classic;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;strokeWidth=2;" edge="1" parent="1" source="tim-pre" target="pdr-package">
+          <mxGeometry width="50" height="50" relative="1" as="geometry" />
+        </mxCell>
+        
+        <!-- PDR Gate -->
+        <mxCell id="pdr-gate" value="PDR GATE&#xa;Human Approval" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="680" y="340" width="140" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="arrow-pdr-to-gate" value="" style="endArrow=classic;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;strokeWidth=2;" edge="1" parent="1" source="pdr-package" target="pdr-gate">
+          <mxGeometry width="50" height="50" relative="1" as="geometry" />
+        </mxCell>
+        
+        <!-- Rejection path -->
+        <mxCell id="reject-path" value="" style="endArrow=classic;html=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;strokeWidth=2;strokeColor=#b85450;curved=1;" edge="1" parent="1" source="pdr-gate">
+          <mxGeometry width="50" height="50" relative="1" as="geometry">
+            <mxPoint x="170" y="380" as="targetPoint" />
+            <Array as="points">
+              <mxPoint x="500" y="380" />
+              <mxPoint x="300" y="380" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="reject-label" value="REJECTED&#xa;Warren routes to&#xa;Chloe or Matt" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=9;fontColor=#b85450;" vertex="1" parent="1">
+          <mxGeometry x="380" y="360" width="100" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="loop-arrow" value="" style="endArrow=classic;html=1;strokeWidth=2;strokeColor=#b85450;curved=1;entryX=0;entryY=1;entryDx=0;entryDy=0;" edge="1" parent="1" target="chloe">
+          <mxGeometry width="50" height="50" relative="1" as="geometry">
+            <mxPoint x="170" y="380" as="sourcePoint" />
+            <mxPoint x="100" y="270" as="targetPoint" />
+            <Array as="points">
+              <mxPoint x="80" y="380" />
+              <mxPoint x="80" y="280" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        
+        <!-- POST-PDR Phase Container -->
+        <mxCell id="post-pdr-container" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="80" y="460" width="940" height="180" as="geometry" />
+        </mxCell>
+        <mxCell id="post-pdr-label" value="POST-PDR PHASE" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontStyle=1;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="480" y="465" width="160" height="20" as="geometry" />
+        </mxCell>
+        
+        <!-- Approval path -->
+        <mxCell id="approve-path" value="" style="endArrow=classic;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;strokeWidth=2;strokeColor=#82b366;" edge="1" parent="1" source="pdr-gate">
+          <mxGeometry width="50" height="50" relative="1" as="geometry">
+            <mxPoint x="750" y="460" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="approve-label" value="APPROVED" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=9;fontColor=#82b366;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="755" y="425" width="70" height="20" as="geometry" />
+        </mxCell>
+        
+        <!-- Paul -->
+        <mxCell id="paul" value="PAUL&#xa;Developer" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="100" y="520" width="110" height="50" as="geometry" />
+        </mxCell>
+        
+        <!-- Roger -->
+        <mxCell id="roger" value="ROGER&#xa;Code Review" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="240" y="520" width="110" height="50" as="geometry" />
+        </mxCell>
+        
+        <!-- Jon -->
+        <mxCell id="jon" value="JON&#xa;Test Engineer" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="380" y="520" width="110" height="50" as="geometry" />
+        </mxCell>
+        
+        <!-- Tim (Post-PDR) -->
+        <mxCell id="tim-post" value="TIM&#xa;Security Review" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="520" y="520" width="110" height="50" as="geometry" />
+        </mxCell>
+        
+        <!-- Rick -->
+        <mxCell id="rick" value="RICK&#xa;Documentation" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="660" y="520" width="110" height="50" as="geometry" />
+        </mxCell>
+        
+        <!-- Brad -->
+        <mxCell id="brad" value="BRAD&#xa;Infrastructure" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="800" y="520" width="110" height="50" as="geometry" />
+        </mxCell>
+        
+        <!-- Post-PDR Arrows -->
+        <mxCell id="arr-paul-roger" value="" style="endArrow=classic;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;strokeWidth=2;" edge="1" parent="1" source="paul" target="roger">
+          <mxGeometry width="50" height="50" relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="arr-roger-jon" value="" style="endArrow=classic;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;strokeWidth=2;" edge="1" parent="1" source="roger" target="jon">
+          <mxGeometry width="50" height="50" relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="arr-jon-tim" value="" style="endArrow=classic;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;strokeWidth=2;" edge="1" parent="1" source="jon" target="tim-post">
+          <mxGeometry width="50" height="50" relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="arr-tim-rick" value="" style="endArrow=classic;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;strokeWidth=2;" edge="1" parent="1" source="tim-post" target="rick">
+          <mxGeometry width="50" height="50" relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="arr-rick-brad" value="" style="endArrow=classic;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;strokeWidth=2;" edge="1" parent="1" source="rick" target="brad">
+          <mxGeometry width="50" height="50" relative="1" as="geometry" />
+        </mxCell>
+        
+        <!-- Entry to Post-PDR -->
+        <mxCell id="entry-post-pdr" value="" style="endArrow=classic;html=1;strokeWidth=2;strokeColor=#82b366;curved=1;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" target="paul">
+          <mxGeometry width="50" height="50" relative="1" as="geometry">
+            <mxPoint x="750" y="460" as="sourcePoint" />
+            <Array as="points">
+              <mxPoint x="750" y="490" />
+              <mxPoint x="155" y="490" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        
+        <!-- End -->
+        <mxCell id="end" value="COMPLETE" style="ellipse;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="940" y="520" width="70" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="arr-brad-end" value="" style="endArrow=classic;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;strokeWidth=2;" edge="1" parent="1" source="brad" target="end">
+          <mxGeometry width="50" height="50" relative="1" as="geometry" />
+        </mxCell>
+        
+        <!-- Outputs row -->
+        <mxCell id="paul-out" value="Code" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=8;fontStyle=2;" vertex="1" parent="1">
+          <mxGeometry x="100" y="575" width="110" height="15" as="geometry" />
+        </mxCell>
+        <mxCell id="roger-out" value="CodeReviewResult" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=8;fontStyle=2;" vertex="1" parent="1">
+          <mxGeometry x="240" y="575" width="110" height="15" as="geometry" />
+        </mxCell>
+        <mxCell id="jon-out" value="TestResults" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=8;fontStyle=2;" vertex="1" parent="1">
+          <mxGeometry x="380" y="575" width="110" height="15" as="geometry" />
+        </mxCell>
+        <mxCell id="tim-post-out" value="GovernanceReview" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=8;fontStyle=2;" vertex="1" parent="1">
+          <mxGeometry x="520" y="575" width="110" height="15" as="geometry" />
+        </mxCell>
+        <mxCell id="rick-out" value="DocumentationPackage" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=8;fontStyle=2;" vertex="1" parent="1">
+          <mxGeometry x="660" y="575" width="110" height="15" as="geometry" />
+        </mxCell>
+        <mxCell id="brad-out" value="DeploymentSpec" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=8;fontStyle=2;" vertex="1" parent="1">
+          <mxGeometry x="800" y="575" width="110" height="15" as="geometry" />
+        </mxCell>
+        
+        <!-- Warren escalation arrows -->
+        <mxCell id="warren-observe" value="" style="endArrow=none;html=1;strokeWidth=1;strokeColor=#d6b656;dashed=1;startArrow=classic;startFill=1;" edge="1" parent="1">
+          <mxGeometry width="50" height="50" relative="1" as="geometry">
+            <mxPoint x="550" y="120" as="sourcePoint" />
+            <mxPoint x="550" y="460" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        
+        <!-- Legend -->
+        <mxCell id="legend" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="850" y="140" width="170" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="legend-title" value="Legend" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontStyle=1;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="900" y="145" width="70" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="legend-green" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
+          <mxGeometry x="860" y="170" width="20" height="15" as="geometry" />
+        </mxCell>
+        <mxCell id="legend-green-text" value="Standard Agent" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=9;" vertex="1" parent="1">
+          <mxGeometry x="885" y="167" width="80" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="legend-red" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;" vertex="1" parent="1">
+          <mxGeometry x="860" y="190" width="20" height="15" as="geometry" />
+        </mxCell>
+        <mxCell id="legend-red-text" value="Security Agent (Tim)" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=9;" vertex="1" parent="1">
+          <mxGeometry x="885" y="187" width="100" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="legend-yellow" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" vertex="1" parent="1">
+          <mxGeometry x="860" y="210" width="20" height="15" as="geometry" />
+        </mxCell>
+        <mxCell id="legend-yellow-text" value="Supervisor (Warren)" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=9;" vertex="1" parent="1">
+          <mxGeometry x="885" y="207" width="100" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="legend-orange" value="" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;" vertex="1" parent="1">
+          <mxGeometry x="858" y="228" width="25" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="legend-orange-text" value="Human Gate (PDR)" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=9;" vertex="1" parent="1">
+          <mxGeometry x="885" y="230" width="100" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="legend-purple" value="" style="shape=document;whiteSpace=wrap;html=1;boundedLbl=1;fillColor=#e1d5e7;strokeColor=#9673a6;" vertex="1" parent="1">
+          <mxGeometry x="858" y="252" width="25" height="18" as="geometry" />
+        </mxCell>
+        <mxCell id="legend-purple-text" value="Artifact Package" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=9;" vertex="1" parent="1">
+          <mxGeometry x="885" y="253" width="100" height="20" as="geometry" />
+        </mxCell>
+        
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
